@@ -313,9 +313,21 @@
         .verify-result p { margin: 0; }
 
         /* Admin Panel - Full Page Overlay */
-        .admin-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.6); z-index: 2000; justify-content: center; align-items: center; padding: 20px; overflow-y: auto; }
+        .admin-overlay { display: none; position: fixed; inset: 0; background: #f4f7fb; z-index: 2000; justify-content: center; align-items: stretch; padding: 0; overflow: hidden; }
         .admin-overlay.active { display: flex; }
-        .admin-modal { background: white; border-radius: var(--radius-lg); max-width: 800px; width: 100%; max-height: 90vh; overflow-y: auto; padding: 40px; box-shadow: var(--shadow-lg); position: relative; }
+        .admin-modal { background: white; border-radius: 0; width: 100%; max-width: none; height: 100%; max-height: none; overflow-y: auto; padding: clamp(22px, 3vw, 48px); box-shadow: none; position: relative; }
+        .admin-modal h2 { padding-right: 48px; }
+        .admin-modal .admin-login-box { max-width: 460px; margin: clamp(35px, 8vh, 90px) auto; padding: 32px; box-shadow: 0 12px 35px rgba(15, 23, 42, 0.08); }
+        .admin-password-wrap { position: relative; display: flex; align-items: center; }
+        .admin-password-wrap input { padding-right: 48px !important; }
+        .admin-password-toggle { position: absolute; right: 8px; border: 0; background: transparent; color: #64748b; cursor: pointer; padding: 8px; font-size: 1rem; }
+        .admin-password-toggle:hover { color: var(--dark-green); }
+        .admin-forgot-btn { display: block; margin: 12px 0 0 auto; padding: 4px 0; border: 0; background: transparent; color: var(--primary); font-weight: 600; cursor: pointer; font-size: .9rem; }
+        .admin-forgot-btn:hover { text-decoration: underline; }
+        .admin-modal .admin-grid { align-items: start; }
+        .admin-modal .admin-card { min-width: 0; }
+        .admin-modal .admin-list { max-height: min(52vh, 560px); overflow: auto; }
+        @media (max-width: 600px) { .admin-modal { padding: 22px 14px; } .admin-modal .admin-login-box { margin: 55px auto 20px; padding: 22px 18px; } .admin-modal .admin-grid { grid-template-columns: 1fr; } .admin-modal .admin-card { padding: 18px; } .admin-modal h2 { font-size: 1.4rem; } .admin-modal .admin-list { max-height: 45vh; } }
         .admin-modal-close { position: absolute; top: 16px; right: 20px; background: none; border: none; font-size: 1.5rem; color: var(--text-light); cursor: pointer; transition: var(--transition); }
         .admin-modal-close:hover { color: var(--secondary); }
         .admin-modal h2 { font-size: 1.75rem; color: var(--dark-green); margin-bottom: 8px; }
@@ -603,11 +615,15 @@
                     <input type="text" id="adminUser" placeholder="Enter username (svr)">
                 </div>
                 <div class="form-group">
-                    <label>Password</label>
-                    <input type="password" id="adminPass" placeholder="Enter password">
+                    <label for="adminPass">Password</label>
+                    <div class="admin-password-wrap">
+                        <input type="password" id="adminPass" placeholder="Enter password" autocomplete="current-password">
+                        <button type="button" class="admin-password-toggle" id="toggleAdminPassword" aria-label="Show password" title="Show password"><i class="fas fa-eye"></i></button>
+                    </div>
                 </div>
                 <div class="login-error" id="loginError">Invalid username or password. Try again.</div>
                 <button class="btn btn-primary" id="adminLoginBtn" style="width:100%;"><i class="fas fa-sign-in-alt"></i> Login</button>
+                <button type="button" class="admin-forgot-btn" id="adminForgotPassword"><i class="fas fa-key"></i> Forgot Password?</button>
             </div>
             
             <!-- Admin Content (visible after login) -->
@@ -2114,11 +2130,13 @@
                 const user = adminUser.value.trim().toLowerCase();
                 const pass = adminPass.value;
                 if (user !== 'svr' || !pass) {
+                    loginError.style.color = '#dc2626';
                     loginError.textContent = 'Enter the existing Admin username and password.';
                     loginError.style.display = 'block';
                     return;
                 }
                 if (!auth) {
+                    loginError.style.color = '#dc2626';
                     loginError.textContent = 'Firebase Authentication is not initialized. Please check your internet connection.';
                     loginError.style.display = 'block';
                     return;
@@ -2135,6 +2153,7 @@
                     await showAdminAfterAuth();
                 } catch (e) {
                     console.error('Admin Firebase sign-in failed:', e);
+                    loginError.style.color = '#dc2626';
                     loginError.textContent = 'Login failed. Check the username/password and confirm the Firebase Admin account is created and enabled.';
                     loginError.style.display = 'block';
                 } finally {
@@ -2145,6 +2164,42 @@
 
             adminPass.addEventListener('keyup', function(e) {
                 if (e.key === 'Enter') { document.getElementById('adminLoginBtn').click(); }
+            });
+
+            // Show / hide Admin password
+            document.getElementById('toggleAdminPassword').addEventListener('click', function() {
+                const showing = adminPass.type === 'text';
+                adminPass.type = showing ? 'password' : 'text';
+                this.innerHTML = showing ? '<i class="fas fa-eye"></i>' : '<i class="fas fa-eye-slash"></i>';
+                this.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
+                this.title = showing ? 'Show password' : 'Hide password';
+            });
+
+            // Firebase password reset email for the authorized Admin account
+            document.getElementById('adminForgotPassword').addEventListener('click', async function() {
+                if (!auth) {
+                    loginError.textContent = 'Firebase Authentication is not available. Please try again after checking your internet connection.';
+                    loginError.style.display = 'block';
+                    return;
+                }
+                const resetButton = this;
+                resetButton.disabled = true;
+                resetButton.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Sending reset email...';
+                loginError.style.display = 'none';
+                try {
+                    await auth.sendPasswordResetEmail(ADMIN_LOGIN_EMAIL);
+                    loginError.style.display = 'block';
+                    loginError.style.color = '#166534';
+                    loginError.textContent = 'Password reset link sent to the registered Admin email. Check Inbox and Spam folder.';
+                } catch (e) {
+                    console.error('Admin password reset failed:', e);
+                    loginError.style.display = 'block';
+                    loginError.style.color = '#dc2626';
+                    loginError.textContent = 'Could not send reset email. Check that the Admin account exists and Email/Password sign-in is enabled in Firebase.';
+                } finally {
+                    resetButton.disabled = false;
+                    resetButton.innerHTML = '<i class="fas fa-key"></i> Forgot Password?';
+                }
             });
 
             document.getElementById('adminLogoutBtn').addEventListener('click', async function() {
