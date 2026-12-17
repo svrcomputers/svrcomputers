@@ -20,6 +20,7 @@
     <!-- Firebase SDKs -->
     <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
     
     <!-- SUPPRESS FIREBASE CONSOLE ERRORS -->
     <script>
@@ -599,7 +600,7 @@
             <div id="adminLoginBox" class="admin-login-box">
                 <div class="form-group">
                     <label>Username</label>
-                    <input type="text" id="adminUser" placeholder="Enter username">
+                    <input type="text" id="adminUser" placeholder="Enter username (svr)">
                 </div>
                 <div class="form-group">
                     <label>Password</label>
@@ -1595,6 +1596,8 @@
         const isLocalFile = window.location.protocol === 'file:';
 
         let db;
+        let auth;
+        const ADMIN_LOGIN_EMAIL = "admin@svrcomputers.in"; // Firebase Auth account mapped to the existing username "svr"
         let isFirebaseReady = false;
         let firebaseInitAttempted = false;
         let certificateDB = [];
@@ -1628,6 +1631,8 @@
                     firebase.initializeApp(firebaseConfig);
                 }
                 db = firebase.firestore();
+                auth = firebase.auth();
+                auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL).catch(err => console.warn("Auth persistence setup failed:", err));
                 
                 // Enable offline persistence - FIXED: removed experimentalForceOwningTab
                 db.enablePersistence({ 
@@ -1741,91 +1746,91 @@
         // ============================================================
         // CRUD OPERATIONS - FIXED
         // ============================================================
+        function isAuthorizedAdmin() {
+            return !!(auth && auth.currentUser &&
+                auth.currentUser.email &&
+                auth.currentUser.email.toLowerCase() === ADMIN_LOGIN_EMAIL.toLowerCase());
+        }
+
         async function addToFirebase(record) {
-            // Normalize regNo to uppercase for consistency
+            if (!isAuthorizedAdmin()) {
+                return { success: false, message: 'Please sign in with the authorized Admin account.' };
+            }
+            if (!db || !isFirebaseReady || isLocalFile) {
+                return { success: false, message: 'Cloud connection is required for Admin changes. Please open the deployed website and try again.' };
+            }
+
             const normalizedRegNo = record.regNo.toUpperCase().trim();
             const finalRecord = { ...record, regNo: normalizedRegNo };
 
-            // Check local first for duplicates
-            if (certificateDB.some(r => r.regNo === normalizedRegNo)) {
-                return { success: false, message: 'Registration number already exists!' };
-            }
-
-            // Try Firebase first if available
-            if (!isLocalFile && db && isFirebaseReady) {
-                try {
-                    const doc = await db.collection('certificates').doc(normalizedRegNo).get();
-                    if (doc.exists) {
-                        return { success: false, message: 'Registration number already exists in database!' };
-                    }
-                    await db.collection('certificates').doc(normalizedRegNo).set(finalRecord);
-                    certificateDB.push(finalRecord);
-                    saveLocalDB();
-                    renderAdminList();
-                    return { success: true, message: 'Student details added successfully to cloud!' };
-                } catch (e) {
-                    console.warn('Firebase add failed, falling back to local:', e);
-                    // Fall through to local
+            try {
+                const docRef = db.collection('certificates').doc(normalizedRegNo);
+                const doc = await docRef.get();
+                if (doc.exists) {
+                    return { success: false, message: 'Registration number already exists in database!' };
                 }
+                await docRef.set(finalRecord);
+                certificateDB = certificateDB.filter(r => r.regNo !== normalizedRegNo);
+                certificateDB.push(finalRecord);
+                saveLocalDB();
+                renderAdminList();
+                return { success: true, message: 'Student details added successfully to cloud!' };
+            } catch (e) {
+                console.error('Firebase add failed:', e);
+                return { success: false, message: 'Could not save to cloud. Check Admin access and Firestore Security Rules.' };
             }
-
-            // Local fallback
-            if (certificateDB.some(r => r.regNo === normalizedRegNo)) {
-                return { success: false, message: 'Registration number already exists!' };
-            }
-            certificateDB.push(finalRecord);
-            saveLocalDB();
-            renderAdminList();
-            return { success: true, message: 'Student details added successfully (local)!' };
         }
 
         async function deleteFromFirebase(regNo) {
-            const normalizedRegNo = regNo.toUpperCase().trim();
-
-            if (!isLocalFile && db && isFirebaseReady) {
-                try {
-                    await db.collection('certificates').doc(normalizedRegNo).delete();
-                    const index = certificateDB.findIndex(r => r.regNo === normalizedRegNo);
-                    if (index !== -1) certificateDB.splice(index, 1);
-                    saveLocalDB();
-                    renderAdminList();
-                    return { success: true, message: 'Record deleted from cloud!' };
-                } catch (e) {
-                    console.warn('Firebase delete failed, trying local:', e);
-                }
+            if (!isAuthorizedAdmin()) {
+                return { success: false, message: 'Please sign in with the authorized Admin account.' };
+            }
+            if (!db || !isFirebaseReady || isLocalFile) {
+                return { success: false, message: 'Cloud connection is required for Admin changes.' };
             }
 
-            // Local fallback
-            const index = certificateDB.findIndex(r => r.regNo === normalizedRegNo);
-            if (index === -1) return { success: false, message: 'Record not found!' };
-            certificateDB.splice(index, 1);
-            saveLocalDB();
-            renderAdminList();
-            return { success: true, message: 'Record deleted (local)!' };
+            const normalizedRegNo = regNo.toUpperCase().trim();
+            try {
+                await db.collection('certificates').doc(normalizedRegNo).delete();
+                certificateDB = certificateDB.filter(r => r.regNo !== normalizedRegNo);
+                saveLocalDB();
+                renderAdminList();
+                return { success: true, message: 'Record deleted from cloud!' };
+            } catch (e) {
+                console.error('Firebase delete failed:', e);
+                return { success: false, message: 'Delete denied. Check Admin sign-in and Firestore Security Rules.' };
+            }
         }
 
         async function clearAllFromFirebase() {
-            if (!isLocalFile && db && isFirebaseReady) {
-                try {
-                    const snapshot = await db.collection('certificates').get();
-                    if (!snapshot.empty) {
-                        const batch = db.batch();
-                        snapshot.forEach(doc => { batch.delete(doc.ref); });
-                        await batch.commit();
-                    }
-                    certificateDB = [];
-                    saveLocalDB();
-                    renderAdminList();
-                    return { success: true, message: 'All records cleared from cloud!' };
-                } catch (e) {
-                    console.warn('Firebase clear failed, falling back:', e);
-                }
+            if (!isAuthorizedAdmin()) {
+                return { success: false, message: 'Please sign in with the authorized Admin account.' };
+            }
+            if (!db || !isFirebaseReady || isLocalFile) {
+                return { success: false, message: 'Cloud connection is required for Admin changes.' };
             }
 
-            certificateDB = [];
-            saveLocalDB();
-            renderAdminList();
-            return { success: true, message: 'All records cleared (local)!' };
+            try {
+                const snapshot = await db.collection('certificates').get();
+                let batch = db.batch();
+                let count = 0;
+                for (const doc of snapshot.docs) {
+                    batch.delete(doc.ref);
+                    count++;
+                    if (count % 450 === 0) {
+                        await batch.commit();
+                        batch = db.batch();
+                    }
+                }
+                if (count % 450 !== 0) await batch.commit();
+                certificateDB = [];
+                saveLocalDB();
+                renderAdminList();
+                return { success: true, message: 'All certificate records cleared from cloud.' };
+            } catch (e) {
+                console.error('Firebase clear failed:', e);
+                return { success: false, message: 'Clear operation denied. Check Admin sign-in and Firestore Security Rules.' };
+            }
         }
 
         // ============================================================
@@ -2095,20 +2100,46 @@
                 }
             });
 
-            document.getElementById('adminLoginBtn').addEventListener('click', function() {
-                const user = adminUser.value.trim();
-                const pass = adminPass.value.trim();
-                if (user === 'svr' && pass === 'svr2109') {
-                    isAdminLoggedIn = true;
-                    loginError.style.display = 'none';
-                    adminLoginBox.style.display = 'none';
-                    adminContent.classList.add('show');
-                    // Refresh data when admin logs in
-                    refreshDataFromFirebase();
-                    renderAdminList();
-                    showAdminStatus(true, 'Logged in successfully!');
-                } else {
+            async function showAdminAfterAuth() {
+                isAdminLoggedIn = true;
+                loginError.style.display = 'none';
+                adminLoginBox.style.display = 'none';
+                adminContent.classList.add('show');
+                await refreshDataFromFirebase();
+                renderAdminList();
+                showAdminStatus(true, 'Logged in successfully!');
+            }
+
+            document.getElementById('adminLoginBtn').addEventListener('click', async function() {
+                const user = adminUser.value.trim().toLowerCase();
+                const pass = adminPass.value;
+                if (user !== 'svr' || !pass) {
+                    loginError.textContent = 'Enter the existing Admin username and password.';
                     loginError.style.display = 'block';
+                    return;
+                }
+                if (!auth) {
+                    loginError.textContent = 'Firebase Authentication is not initialized. Please check your internet connection.';
+                    loginError.style.display = 'block';
+                    return;
+                }
+                const loginButton = this;
+                loginButton.disabled = true;
+                loginButton.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Signing in...';
+                try {
+                    const credential = await auth.signInWithEmailAndPassword(ADMIN_LOGIN_EMAIL, pass);
+                    if (!credential.user || credential.user.email.toLowerCase() !== ADMIN_LOGIN_EMAIL.toLowerCase()) {
+                        await auth.signOut();
+                        throw new Error('This account is not authorized as the SVR Admin.');
+                    }
+                    await showAdminAfterAuth();
+                } catch (e) {
+                    console.error('Admin Firebase sign-in failed:', e);
+                    loginError.textContent = 'Login failed. Check the username/password and confirm the Firebase Admin account is created and enabled.';
+                    loginError.style.display = 'block';
+                } finally {
+                    loginButton.disabled = false;
+                    loginButton.innerHTML = '<i class="fas fa-sign-in-alt"></i> Login';
                 }
             });
 
@@ -2116,7 +2147,12 @@
                 if (e.key === 'Enter') { document.getElementById('adminLoginBtn').click(); }
             });
 
-            document.getElementById('adminLogoutBtn').addEventListener('click', function() {
+            document.getElementById('adminLogoutBtn').addEventListener('click', async function() {
+                try {
+                    if (auth) await auth.signOut();
+                } catch (e) {
+                    console.error('Admin logout failed:', e);
+                }
                 isAdminLoggedIn = false;
                 adminLoginBox.style.display = 'block';
                 adminContent.classList.remove('show');
@@ -2127,6 +2163,7 @@
             });
 
             document.getElementById('addRecordBtn').addEventListener('click', async function() {
+                if (!isAuthorizedAdmin()) { showAdminStatus(false, 'Admin sign-in required.'); return; }
                 const name = document.getElementById('adminName').value.trim();
                 const regNo = document.getElementById('adminRegNo').value.trim().toUpperCase();
                 const course = document.getElementById('adminCourse').value.trim();
@@ -2148,12 +2185,25 @@
             });
 
             document.getElementById('clearAllBtn').addEventListener('click', async function() {
+                if (!isAuthorizedAdmin()) { showAdminStatus(false, 'Admin sign-in required.'); return; }
                 if (confirm('Delete ALL records? This cannot be undone!')) {
                     const result = await clearAllFromFirebase();
                     showAdminStatus(result.success, result.message);
                     renderAdminList();
                 }
             });
+
+            if (auth) {
+                auth.onAuthStateChanged(async function(user) {
+                    if (user && user.email && user.email.toLowerCase() === ADMIN_LOGIN_EMAIL.toLowerCase()) {
+                        await showAdminAfterAuth();
+                    } else {
+                        isAdminLoggedIn = false;
+                        adminLoginBox.style.display = 'block';
+                        adminContent.classList.remove('show');
+                    }
+                });
+            }
 
             // ============================================================
             // VERIFY CERTIFICATE - FIXED
